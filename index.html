@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>Runner Dash - เกมวิ่งหลบสิ่งกีดขวาง</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background: linear-gradient(#87CEEB, #cfeffd);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:100vh; font-family: 'Segoe UI', sans-serif; overflow:hidden;
+  }
+  h1 { color:#2b3a55; margin-bottom:10px; text-shadow:1px 1px 0 #fff; }
+  #gameWrap { position:relative; }
+  canvas {
+    background: linear-gradient(#8ecae6, #a8dadc);
+    border:6px solid #22223b; border-radius:12px;
+    box-shadow:0 8px 24px rgba(0,0,0,0.3);
+    max-width:92vw; height:auto;
+  }
+  #hud {
+    position:absolute; top:16px; left:16px; color:#fff; font-size:22px;
+    font-weight:bold; text-shadow:2px 2px 3px rgba(0,0,0,0.5);
+  }
+  #msgOverlay {
+    position:absolute; top:0; left:0; width:100%; height:100%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(0,0,0,0.55); color:#fff; text-align:center; border-radius:8px;
+  }
+  #msgOverlay h2 { font-size:32px; margin-bottom:10px; }
+  #msgOverlay p { font-size:16px; margin-bottom:20px; opacity:0.9; }
+  button {
+    background:#ffb703; border:none; padding:12px 28px; font-size:18px;
+    border-radius:8px; cursor:pointer; font-weight:bold; color:#22223b;
+    transition:transform 0.15s;
+  }
+  button:hover { transform:scale(1.06); }
+  .controls { margin-top:14px; color:#2b3a55; font-size:14px; text-align:center; }
+</style>
+</head>
+<body>
+<h1>🚗 Car Dash</h1>
+<div id="gameWrap">
+  <div id="hud">Score: <span id="score">0</span></div>
+  <canvas id="game" width="600" height="700"></canvas>
+  <div id="msgOverlay">
+    <h2>Car Dash</h2>
+    <p>กด ← → เพื่อเปลี่ยนเลน &nbsp;|&nbsp; ↑ หรือ Space เพื่อกระโดด &nbsp;|&nbsp; ↓ เพื่อหมอบ<br>
+    ⚠️ เจอต้นไม้ต้องเปลี่ยนเลนหลบเท่านั้น กระโดด/หมอบไม่รอด!</p>
+    <button id="startBtn">เริ่มเกม</button>
+  </div>
+</div>
+<div class="controls">บนมือถือ: แตะซ้าย/ขวา/บน/ล่างของหน้าจอเพื่อควบคุม</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const overlay = document.getElementById('msgOverlay');
+const startBtn = document.getElementById('startBtn');
+
+const W = canvas.width, H = canvas.height;
+const LANES = [W*0.22, W*0.5, W*0.78];
+const GROUND_Y = H - 90;
+
+let state = {
+  lane: 1,
+  targetX: LANES[1],
+  x: LANES[1],
+  y: GROUND_Y,
+  vy: 0,
+  jumping: false,
+  sliding: false,
+  slideTimer: 0,
+  obstacles: [],
+  coins: [],
+  speed: 6,
+  score: 0,
+  distanceSinceSpawn: 0,
+  running: false,
+  gameOver: false,
+};
+
+const GRAVITY = 1.1;
+const JUMP_FORCE = -19;
+const PLAYER_W = 54, PLAYER_H = 78;
+
+function resetState() {
+  state.lane = 1;
+  state.targetX = LANES[1];
+  state.x = LANES[1];
+  state.y = GROUND_Y;
+  state.vy = 0;
+  state.jumping = false;
+  state.sliding = false;
+  state.slideTimer = 0;
+  state.obstacles = [];
+  state.coins = [];
+  state.speed = 6;
+  state.score = 0;
+  state.distanceSinceSpawn = 0;
+  state.gameOver = false;
+  scoreEl.textContent = 0;
+}
+
+function startGame() {
+  resetState();
+  state.running = true;
+  overlay.style.display = 'none';
+  requestAnimationFrame(loop);
+}
+
+function endGame() {
+  state.running = false;
+  state.gameOver = true;
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <h2>เกมจบ!</h2>
+    <p>คะแนนของคุณ: ${state.score}</p>
+    <button id="restartBtn">เล่นอีกครั้ง</button>
+  `;
+  document.getElementById('restartBtn').addEventListener('click', startGame);
+}
+
+startBtn.addEventListener('click', startGame);
+
+// ---- input ----
+function moveLeft() {
+  if (state.lane > 0) { state.lane--; state.targetX = LANES[state.lane]; }
+}
+function moveRight() {
+  if (state.lane < 2) { state.lane++; state.targetX = LANES[state.lane]; }
+}
+function jump() {
+  if (!state.jumping && !state.sliding) {
+    state.jumping = true;
+    state.vy = JUMP_FORCE;
+  }
+}
+function slide() {
+  if (!state.jumping && !state.sliding) {
+    state.sliding = true;
+    state.slideTimer = 35;
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!state.running) return;
+  if (e.key === 'ArrowLeft') moveLeft();
+  else if (e.key === 'ArrowRight') moveRight();
+  else if (e.key === 'ArrowUp' || e.key === ' ') jump();
+  else if (e.key === 'ArrowDown') slide();
+});
+
+// touch controls
+let touchStartX = null, touchStartY = null;
+canvas.addEventListener('touchstart', (e) => {
+  const t = e.touches[0];
+  touchStartX = t.clientX; touchStartY = t.clientY;
+});
+canvas.addEventListener('touchend', (e) => {
+  if (touchStartX === null || !state.running) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - touchStartX;
+  const dy = t.clientY - touchStartY;
+  if (Math.abs(dx) > Math.abs(dy)) {
+    if (dx > 30) moveRight();
+    else if (dx < -30) moveLeft();
+  } else {
+    if (dy < -30) jump();
+    else if (dy > 30) slide();
+  }
+  touchStartX = null; touchStartY = null;
+});
+
+// ---- spawning ----
+function spawnObstacle() {
+  const lane = Math.floor(Math.random() * 3);
+  const r = Math.random();
+  const type = r < 0.4 ? 'block' : (r < 0.7 ? 'low' : 'tree');
+  state.obstacles.push({ lane, type, y: -80, passed: false });
+}
+function spawnCoin() {
+  const lane = Math.floor(Math.random() * 3);
+  state.coins.push({ lane, y: -40, collected: false });
+}
+
+// ---- update ----
+function update() {
+  // lane easing
+  state.x += (state.targetX - state.x) * 0.45;
+
+  // jump physics
+  if (state.jumping) {
+    state.y += state.vy;
+    state.vy += GRAVITY;
+    if (state.y >= GROUND_Y) {
+      state.y = GROUND_Y;
+      state.jumping = false;
+      state.vy = 0;
+    }
+  }
+  if (state.sliding) {
+    state.slideTimer--;
+    if (state.slideTimer <= 0) state.sliding = false;
+  }
+
+  state.speed += 0.0025; // gradually speed up
+  state.distanceSinceSpawn += state.speed;
+  if (state.distanceSinceSpawn > 260) {
+    state.distanceSinceSpawn = 0;
+    spawnObstacle();
+    if (Math.random() < 0.35) spawnCoin();
+  }
+
+  // move obstacles/coins
+  state.obstacles.forEach(o => o.y += state.speed);
+  state.coins.forEach(c => c.y += state.speed);
+  state.obstacles = state.obstacles.filter(o => o.y < H + 80);
+  state.coins = state.coins.filter(c => !c.collected && c.y < H + 40);
+
+  // collision
+  const playerLane = state.lane;
+  const playerTop = state.jumping ? state.y - PLAYER_H : (state.sliding ? state.y - PLAYER_H*0.5 : state.y - PLAYER_H);
+  const playerBottom = state.jumping ? state.y : state.y;
+
+  for (const o of state.obstacles) {
+    if (o.lane !== playerLane) continue;
+    const obH = o.type === 'tree' ? 115 : (o.type === 'block' ? 78 : 62);
+    const obTop = o.y, obBottom = o.y + obH;
+    const overlapY = obBottom > (playerTop) && obTop < playerBottom;
+    if (!overlapY) continue;
+
+    if (o.type === 'block') {
+      // must jump over; blocks a full height obstacle
+      if (!state.jumping || state.y > GROUND_Y - 30) {
+        endGame();
+        return;
+      }
+    } else if (o.type === 'low') {
+      // low barrier; must slide, jumping also OK since it's low
+      if (!state.sliding && !state.jumping) {
+        endGame();
+        return;
+      }
+    } else if (o.type === 'tree') {
+      // ต้นไม้กินเต็มเลน หลบได้ด้วยการเปลี่ยนเลนเท่านั้น กระโดด/หมอบไม่ช่วย
+      endGame();
+      return;
+    }
+    if (!o.passed) {
+      o.passed = true;
+      state.score += 5;
+    }
+  }
+
+  // coins
+  for (const c of state.coins) {
+    if (c.collected) continue;
+    if (c.lane === playerLane && Math.abs(c.y - state.y + 20) < 40) {
+      c.collected = true;
+      state.score += 10;
+    }
+  }
+
+  scoreEl.textContent = state.score;
+}
+
+// ---- draw ----
+function drawBackground() {
+  ctx.fillStyle = '#a8dadc';
+  ctx.fillRect(0,0,W,H);
+  // lane lines
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([20,20]);
+  for (let i=1;i<3;i++){
+    const x = (LANES[i-1]+LANES[i])/2;
+    ctx.beginPath();
+    ctx.moveTo(x,0);
+    ctx.lineTo(x,H);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  // ground
+  ctx.fillStyle = '#6d6875';
+  ctx.fillRect(0, GROUND_Y+20, W, H-GROUND_Y-20);
+}
+
+function drawPlayer() {
+  const x = state.x;
+  const w = PLAYER_W;                 // ความกว้างตัวรถ (มองจากบน)
+  const lenBase = PLAYER_H * 0.95;    // ความยาวตัวรถตามแนววิ่ง
+  // ตอนกระโดด: รถ "ลอย" ขึ้น มองจากบนจะดูใหญ่ขึ้นเล็กน้อยและเงาห่างออกจากตัวรถ
+  const jumpLift = state.jumping ? Math.max(0, (GROUND_Y - state.y)) : 0;
+  const scale = 1 + Math.min(jumpLift / 220, 0.18);
+  // ตอนหมอบ/เบรก: รถถูกอัดให้สั้นลงตามแนวยาว (เหมือนเบรกกะทันหัน)
+  const lenScale = state.sliding ? 0.65 : 1;
+  const len = lenBase * lenScale * scale;
+  const carW = w * scale;
+  const cy = state.y - PLAYER_H/2; // จุดศูนย์กลางแนวตั้งของรถบนถนน
+  const top = cy - len/2;
+  const bottom = cy + len/2;
+
+  ctx.save();
+
+  // เงาใต้รถ
+  const shadowOffset = state.jumping ? 10 + jumpLift*0.12 : 0;
+  ctx.globalAlpha = state.jumping ? 0.22 : 0.3;
+  ctx.fillStyle = '#000';
+  roundRect(ctx, x - carW/2 + 3, top + shadowOffset + 3, carW - 6, len - 6, 10);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // ตัวถังรถ (มองจากบน หัวรถอยู่ด้านบน ท้ายรถอยู่ด้านล่าง)
+  ctx.fillStyle = '#e5383b';
+  ctx.strokeStyle = '#5f0f0f';
+  ctx.lineWidth = 3;
+  roundRect(ctx, x - carW/2, top, carW, len, carW*0.28);
+  ctx.fill(); ctx.stroke();
+
+  // กันชนหน้า/หลัง (แถบเข้มบาง ๆ)
+  ctx.fillStyle = '#8d0801';
+  roundRect(ctx, x - carW/2 + 2, top + 2, carW - 4, len*0.09, 4);
+  ctx.fill();
+  roundRect(ctx, x - carW/2 + 2, bottom - len*0.11, carW - 4, len*0.09, 4);
+  ctx.fill();
+
+  // กระจกหน้า (ใกล้หัวรถ) และกระจกหลัง (ใกล้ท้ายรถ)
+  ctx.fillStyle = '#a8dadc';
+  roundRect(ctx, x - carW*0.32, top + len*0.16, carW*0.64, len*0.16, 4);
+  ctx.fill();
+  roundRect(ctx, x - carW*0.32, bottom - len*0.30, carW*0.64, len*0.14, 4);
+  ctx.fill();
+
+  // หลังคา (ช่วงกลางรถระหว่างกระจกหน้า-หลัง)
+  ctx.fillStyle = '#c1121f';
+  roundRect(ctx, x - carW*0.30, top + len*0.32, carW*0.60, len*0.34, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#7a1620';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x - carW*0.30, top + len*0.32, carW*0.60, len*0.34);
+
+  // เส้นกึ่งกลางหลังคา (สันหลังคา)
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, top + len*0.16);
+  ctx.lineTo(x, bottom - len*0.16);
+  ctx.stroke();
+
+  // ไฟหน้า (สองดวงมุมบน)
+  ctx.fillStyle = '#fff3b0';
+  ctx.beginPath(); ctx.arc(x - carW*0.32, top + 6, 4.5, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + carW*0.32, top + 6, 4.5, 0, Math.PI*2); ctx.fill();
+
+  // ไฟท้าย (สองดวงมุมล่าง)
+  ctx.fillStyle = '#ff4d4d';
+  ctx.beginPath(); ctx.arc(x - carW*0.32, bottom - 6, 4, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + carW*0.32, bottom - 6, 4, 0, Math.PI*2); ctx.fill();
+
+  // ล้อทั้ง 4 มุม (มองจากบนเห็นเป็นสี่เหลี่ยมเล็ก ๆ ยื่นออกจากตัวถัง)
+  ctx.fillStyle = '#1b1b1b';
+  const wheelW = 7, wheelH = 16;
+  const wheelPositions = [
+    [x - carW/2 - wheelW/2 + 2, top + len*0.14],
+    [x + carW/2 - wheelW/2 - 2, top + len*0.14],
+    [x - carW/2 - wheelW/2 + 2, bottom - len*0.14 - wheelH],
+    [x + carW/2 - wheelW/2 - 2, bottom - len*0.14 - wheelH],
+  ];
+  wheelPositions.forEach(([wx, wy]) => {
+    roundRect(ctx, wx, wy, wheelW, wheelH, 3);
+    ctx.fill();
+  });
+
+  ctx.restore();
+}
+
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+function drawObstacles() {
+  for (const o of state.obstacles) {
+    const x = LANES[o.lane];
+    if (o.type === 'block') {
+      ctx.fillStyle = '#e63946';
+      ctx.strokeStyle = '#7a1620';
+      ctx.lineWidth = 3;
+      roundRect(ctx, x-40, o.y, 80, 72, 10);
+      ctx.fill(); ctx.stroke();
+    } else if (o.type === 'low') {
+      ctx.fillStyle = '#457b9d';
+      ctx.strokeStyle = '#1d3557';
+      ctx.lineWidth = 3;
+      roundRect(ctx, x-42, o.y+38, 84, 22, 7);
+      ctx.fill(); ctx.stroke();
+    } else if (o.type === 'tree') {
+      // ลำต้น
+      ctx.fillStyle = '#7f5539';
+      ctx.strokeStyle = '#4a2c1a';
+      ctx.lineWidth = 3;
+      roundRect(ctx, x-11, o.y+58, 22, 50, 5);
+      ctx.fill(); ctx.stroke();
+      // พุ่มใบ (วางซ้อน 3 ชั้นให้ดูเป็นทรงพุ่ม)
+      ctx.fillStyle = '#2d6a4f';
+      ctx.strokeStyle = '#1b4332';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, o.y+38, 28, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x-20, o.y+54, 20, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x+20, o.y+54, 20, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    }
+  }
+}
+
+function drawCoins() {
+  for (const c of state.coins) {
+    if (c.collected) continue;
+    const x = LANES[c.lane];
+    ctx.fillStyle = '#ffd60a';
+    ctx.strokeStyle = '#b58900';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, c.y, 15, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+  }
+}
+
+function draw() {
+  drawBackground();
+  drawObstacles();
+  drawCoins();
+  drawPlayer();
+}
+
+function loop() {
+  if (!state.running) return;
+  update();
+  if (!state.running) return;
+  draw();
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
